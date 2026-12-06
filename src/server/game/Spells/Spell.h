@@ -123,7 +123,7 @@ public:
     SpellCastTargets();
     ~SpellCastTargets();
 
-    void Read(ByteBuffer& data, Unit* caster);
+    void Read(ByteBuffer& data, WorldObject* caster);
     void Write(ByteBuffer& data);
 
     uint32 GetTargetMask() const { return m_targetMask; }
@@ -186,13 +186,13 @@ public:
     float GetSpeedXY() const { return m_speed * cos(m_elevation); }
     float GetSpeedZ() const { return m_speed * std::sin(m_elevation); }
 
-    void Update(Unit* caster);
+    void Update(WorldObject* caster);
     void OutDebug() const;
 
     // Xinef: Channel data
     void SetObjectTargetChannel(ObjectGuid targetGUID);
     void SetDstChannel(SpellDestination const& spellDest);
-    WorldObject* GetObjectTargetChannel(Unit* caster) const;
+    WorldObject* GetObjectTargetChannel(WorldObject* caster) const;
     bool HasDstChannel() const;
     SpellDestination const* GetDstChannel() const;
 
@@ -299,7 +299,7 @@ class Spell
     friend void Unit::SetCurrentCastedSpell(Spell* pSpell);
     friend class SpellScript;
 public:
-    Spell(Unit* caster, SpellInfo const* info, TriggerCastFlags triggerFlags, ObjectGuid originalCasterGUID = ObjectGuid::Empty, bool skipCheck = false);
+    Spell(WorldObject* caster, SpellInfo const* info, TriggerCastFlags triggerFlags, ObjectGuid originalCasterGUID = ObjectGuid::Empty, bool skipCheck = false);
     ~Spell();
 
     void EffectNULL(SpellEffIndex effIndex);
@@ -450,10 +450,10 @@ public:
     void SelectEffectTypeImplicitTargets(uint8 effIndex);
 
     uint32 GetSearcherTypeMask(SpellTargetObjectTypes objType, ConditionList* condList);
-    template<class SEARCHER> void SearchTargets(SEARCHER& searcher, uint32 containerMask, Unit* referer, Position const* pos, float radius);
+    template<class SEARCHER> void SearchTargets(SEARCHER& searcher, uint32 containerMask, WorldObject* referer, Position const* pos, float radius);
 
     WorldObject* SearchNearbyTarget(float range, SpellTargetObjectTypes objectType, SpellTargetCheckTypes selectionType, ConditionList* condList = nullptr);
-    void SearchAreaTargets(std::list<WorldObject*>& targets, float range, Position const* position, Unit* referer, SpellTargetObjectTypes objectType, SpellTargetCheckTypes selectionType, ConditionList* condList, Acore::WorldObjectSpellAreaTargetSearchReason searchReason = Acore::WorldObjectSpellAreaTargetSearchReason::Area, SpellTargetReferenceTypes referenceType = TARGET_REFERENCE_TYPE_CASTER);
+    void SearchAreaTargets(std::list<WorldObject*>& targets, float range, Position const* position, WorldObject* referer, SpellTargetObjectTypes objectType, SpellTargetCheckTypes selectionType, ConditionList* condList, Acore::WorldObjectSpellAreaTargetSearchReason searchReason = Acore::WorldObjectSpellAreaTargetSearchReason::Area, SpellTargetReferenceTypes referenceType = TARGET_REFERENCE_TYPE_CASTER);
     void SearchChainTargets(std::list<WorldObject*>& targets, uint32 chainTargets, WorldObject* target, SpellTargetObjectTypes objectType, SpellTargetCheckTypes selectType, SpellTargetSelectionCategories selectCategory, ConditionList* condList, bool isChainHeal);
 
     SpellCastResult prepare(SpellCastTargets const* targets, AuraEffect const* triggeredByAura = nullptr);
@@ -565,9 +565,10 @@ public:
     void ReSetTimer() { m_timer = m_casttime > 0 ? m_casttime : 0; }
     int32 GetCastTimeRemaining() { return m_timer;}
     bool IsNextMeleeSwingSpell() const;
-    bool IsTriggered() const { return HasTriggeredCastFlag(TRIGGERED_FULL_MASK); };
+    bool IsTriggered() const { return HasTriggeredCastFlag(TRIGGERED_IS_TRIGGERED_MASK); };
     bool HasTriggeredCastFlag(TriggerCastFlags flag) const { return _triggeredCastFlags & flag; };
     [[nodiscard]] bool IsProcDisabled() const { return HasTriggeredCastFlag(TRIGGERED_DISALLOW_PROC_EVENTS); }
+    [[nodiscard]] bool IsFromPreDeathAura() const { return _fromPreDeathAura; }
     bool IsChannelActive() const { return m_caster->GetUInt32Value(UNIT_CHANNEL_SPELL) != 0; }
     bool IsAutoActionResetSpell() const;
     bool IsIgnoringCooldowns() const;
@@ -587,9 +588,16 @@ public:
 
     CurrentSpellTypes GetCurrentContainer() const;
 
-    Unit* GetCaster() const { return m_caster; }
+    WorldObject* GetCaster() const { return m_caster; }
     Unit* GetOriginalCaster() const { return m_originalCaster; }
+    // Resolves the Unit the effect handlers should act as: the original caster
+    // (e.g. the owner of a trap) when set, otherwise the caster itself if it is a Unit.
+    Unit* GetUnitCasterForEffectHandlers() const;
     Unit* GetOriginalTarget() const;
+    // the GameObject this spell is cast from, if any: the caster itself, a GameObject
+    // original caster, or the GameObject behind a summoned world trigger
+    GameObject* GetGameObjectCaster() const;
+    std::optional<float> GetLOSCollisionHeight() const;
     SpellInfo const* GetSpellInfo() const { return m_spellInfo; }
     int32 GetPowerCost() const { return m_powerCost; }
 
@@ -603,6 +611,11 @@ public:
     // xinef: moved to public
     void LoadScripts();
     std::list<TargetInfo>* GetUniqueTargetInfo() { return &m_UniqueTargetInfo; }
+
+    // number of units hit by the given effect - only meaningful once targets have been fully selected
+    [[nodiscard]] int32 GetUnitTargetCountForEffect(SpellEffIndex effect) const;
+    // position of the unit in the list of units hit by the given effect, -1 when it is not part of that list
+    [[nodiscard]] int32 GetUnitTargetIndexForEffect(ObjectGuid const& target, SpellEffIndex effect) const;
 
     [[nodiscard]] uint32 GetTriggeredByAuraTickNumber() const { return m_triggeredByAuraSpell.tickNumber; }
     [[nodiscard]] SpellInfo const* GetTriggeredByAuraSpellInfo() const { return m_triggeredByAuraSpell.spellInfo; }
@@ -618,7 +631,7 @@ public:
 
     void SendLoot(ObjectGuid guid, LootType loottype);
 
-    Unit* const m_caster;
+    WorldObject* const m_caster;
 
     SpellValue* const m_spellValue;
 
@@ -790,6 +803,7 @@ public:
 
     SpellEvent* _spellEvent;
     TriggerCastFlags _triggeredCastFlags;
+    bool _fromPreDeathAura{false};
 
     // if need this can be replaced by Aura copy
     // we can't store original aura link to prevent access to deleted auras
@@ -810,14 +824,14 @@ namespace Acore
 {
     struct WorldObjectSpellTargetCheck
     {
-        Unit* _caster;
-        Unit* _referer;
+        WorldObject* _caster;
+        WorldObject* _referer;
         SpellInfo const* _spellInfo;
         SpellTargetCheckTypes _targetSelectionType;
         ConditionSourceInfo* _condSrcInfo;
         ConditionList* _condList;
 
-        WorldObjectSpellTargetCheck(Unit* caster, Unit* referer, SpellInfo const* spellInfo,
+        WorldObjectSpellTargetCheck(WorldObject* caster, WorldObject* referer, SpellInfo const* spellInfo,
                                     SpellTargetCheckTypes selectionType, ConditionList* condList);
         ~WorldObjectSpellTargetCheck();
         bool operator()(WorldObject* target);
@@ -827,7 +841,7 @@ namespace Acore
     {
         float _range;
         Position const* _position;
-        WorldObjectSpellNearbyTargetCheck(float range, Unit* caster, SpellInfo const* spellInfo,
+        WorldObjectSpellNearbyTargetCheck(float range, WorldObject* caster, SpellInfo const* spellInfo,
                                           SpellTargetCheckTypes selectionType, ConditionList* condList);
         bool operator()(WorldObject* target);
     };
@@ -838,22 +852,22 @@ namespace Acore
         Position const* _position;
         Acore::WorldObjectSpellAreaTargetSearchReason _searchReason;
         SpellTargetReferenceTypes _referenceType;
-        WorldObjectSpellAreaTargetCheck(float range, Position const* position, Unit* caster,
-                                        Unit* referer, SpellInfo const* spellInfo, SpellTargetCheckTypes selectionType, ConditionList* condList, Acore::WorldObjectSpellAreaTargetSearchReason searchReason = Acore::WorldObjectSpellAreaTargetSearchReason::Area, SpellTargetReferenceTypes referenceType = TARGET_REFERENCE_TYPE_CASTER);
+        WorldObjectSpellAreaTargetCheck(float range, Position const* position, WorldObject* caster,
+                                        WorldObject* referer, SpellInfo const* spellInfo, SpellTargetCheckTypes selectionType, ConditionList* condList, Acore::WorldObjectSpellAreaTargetSearchReason searchReason = Acore::WorldObjectSpellAreaTargetSearchReason::Area, SpellTargetReferenceTypes referenceType = TARGET_REFERENCE_TYPE_CASTER);
         bool operator()(WorldObject* target);
     };
 
     struct WorldObjectSpellConeTargetCheck : public WorldObjectSpellAreaTargetCheck
     {
         float _coneAngle;
-        WorldObjectSpellConeTargetCheck(float coneAngle, float range, Unit* caster,
+        WorldObjectSpellConeTargetCheck(float coneAngle, float range, WorldObject* caster,
                                         SpellInfo const* spellInfo, SpellTargetCheckTypes selectionType, ConditionList* condList);
         bool operator()(WorldObject* target);
     };
 
     struct WorldObjectSpellTrajTargetCheck : public WorldObjectSpellAreaTargetCheck
     {
-        WorldObjectSpellTrajTargetCheck(float range, Position const* position, Unit* caster,
+        WorldObjectSpellTrajTargetCheck(float range, Position const* position, WorldObject* caster,
                                         SpellInfo const* spellInfo, SpellTargetCheckTypes selectionType, ConditionList* condList);
         bool operator()(WorldObject* target);
     };

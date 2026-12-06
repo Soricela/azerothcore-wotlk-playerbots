@@ -114,6 +114,7 @@ bool StartDB();
 void StopDB();
 bool LoadRealmInfo(Acore::Asio::IoContext& ioContext);
 AsyncAcceptor* StartRaSocketAcceptor(Acore::Asio::IoContext& ioContext);
+Acore::Net::IpAllowList LoadIpAllowList(std::string const& option);
 void ShutdownCLIThread(std::thread* cliThread);
 void WorldUpdateLoop();
 variables_map GetConsoleArguments(int argc, char** argv, fs::path& configFile, [[maybe_unused]] std::string& cfg_service);
@@ -250,9 +251,10 @@ int main(int argc, char** argv)
         delete del;
     });
 
-    if (numThreads < 1)
+    if (numThreads <= 0)
     {
-        numThreads = 1;
+        LOG_ERROR("server.worldserver", "The number of threads is 0 or less.");
+        return 1;
     }
 
     for (int i = 0; i < numThreads; ++i)
@@ -286,6 +288,9 @@ int main(int argc, char** argv)
         return 1;
 
     std::shared_ptr<void> dbHandle(nullptr, [](void*) { StopDB(); });
+
+    // Declared right after dbHandle so it runs after every other shutdown step; a crash before this leaves EndTime NULL
+    std::shared_ptr<void> sessionEndHandle(nullptr, [](void*) { sWorld->SaveSessionEnd(true); });
 
     // set server offline (not connectable)
     LoginDatabase.DirectExecute("UPDATE realmlist SET flag = (flag & ~{}) | {} WHERE id = '{}'", REALM_FLAG_OFFLINE, REALM_FLAG_VERSION_MISMATCH, realm.Id.Realm);
@@ -336,7 +341,7 @@ int main(int argc, char** argv)
     std::shared_ptr<std::thread> soapThread;
     if (sConfigMgr->GetOption<bool>("SOAP.Enabled", false))
     {
-        soapThread.reset(new std::thread(ACSoapThread, sConfigMgr->GetOption<std::string>("SOAP.IP", "127.0.0.1"), uint16(sConfigMgr->GetOption<int32>("SOAP.Port", 7878))),
+        soapThread.reset(new std::thread(ACSoapThread, sConfigMgr->GetOption<std::string>("SOAP.IP", "127.0.0.1"), uint16(sConfigMgr->GetOption<int32>("SOAP.Port", 7878)), LoadIpAllowList("SOAP.AllowedIPs")),
             [](std::thread* thr)
         {
             thr->join();
@@ -412,6 +417,10 @@ int main(int argc, char** argv)
     // Shutdown starts here
     threadPool.reset();
 
+    // Record the shutdown details now so a crash while saving players still reports them.
+    // After threadPool.reset() no signal handler can run StopNow and change the exit code.
+    sWorld->SaveSessionEnd(false);
+
     sToCloud9Sidecar->Deinit();
 
     sLog->SetSynchronous();
@@ -446,10 +455,8 @@ bool StartDB()
     if (!loader.Load())
         return false;
 
-    if (!sScriptMgr->OnDatabasesLoading())
-    {
+    if (!sScriptMgr->OnModuleDatabasesLoading())
         return false;
-    }
 
     ///- Get the realm Id from the configuration file
     realm.Id.Realm = sConfigMgr->GetOption<uint32>("RealmID", 1);
@@ -499,7 +506,7 @@ void StopDB()
     WorldDatabase.Close();
     LoginDatabase.Close();
 
-    sScriptMgr->OnDatabasesClosing();
+    sScriptMgr->OnModuleDatabasesClosing();
 
     MySQL::Library_End();
 }
@@ -679,8 +686,19 @@ AsyncAcceptor* StartRaSocketAcceptor(Acore::Asio::IoContext& ioContext)
         return nullptr;
     }
 
+    RASession::SetAllowList(LoadIpAllowList("Ra.AllowedIPs"));
     acceptor->AsyncAccept<RASession>();
     return acceptor;
+}
+
+Acore::Net::IpAllowList LoadIpAllowList(std::string const& option)
+{
+    Acore::Net::IpAllowList allowList;
+    std::string invalidEntry;
+    if (!allowList.Load(sConfigMgr->GetOption<std::string>(option, ""), invalidEntry))
+        LOG_ERROR("server.worldserver", "{} has an invalid entry '{}', every connection will be refused", option, invalidEntry);
+
+    return allowList;
 }
 
 bool LoadRealmInfo(Acore::Asio::IoContext& ioContext)
