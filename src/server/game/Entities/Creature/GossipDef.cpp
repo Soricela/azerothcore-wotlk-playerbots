@@ -288,7 +288,12 @@ void QuestMenu::AddMenuItem(uint32 QuestId, uint8 Icon)
     if (!sObjectMgr->GetQuestTemplate(QuestId))
         return;
 
-    ASSERT(_questMenuItems.size() <= GOSSIP_MAX_MENU_ITEMS);
+    if (_questMenuItems.size() >= GOSSIP_MAX_MENU_ITEMS)
+    {
+        LOG_ERROR("server", "QuestMenu: maximum {} quest items reached. Ignoring QuestId {}",
+            GOSSIP_MAX_MENU_ITEMS, QuestId);
+        return;
+    }
 
     QuestMenuItem questMenuItem;
 
